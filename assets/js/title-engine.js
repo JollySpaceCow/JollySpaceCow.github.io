@@ -520,14 +520,69 @@ const TitleEngine = {
     this.initWebGL();
     this.bindEvents();
     this.handleResize();
-
-    document.fonts.ready.then(() => {
-      this.updateMetrics();
-      console.log("🎨 Title Engine Metrics Updated (Fonts Loaded)");
-    });
+    this.initFontLoading();
 
     requestAnimationFrame((t) => this.render(t));
-    console.log("🎨 Title Engine Initialized");
+    console.log("🎨 Title Engine Initialised");
+  },
+
+  /**
+   * Initialises font loading handlers so the canvas title accurately uses the
+   * custom 'Outfit' font instead of defaulting to a system fallback font.
+   */
+  initFontLoading() {
+    let fontHandled = false;
+
+    const onFontReady = () => {
+      const isLoaded = !document.fonts || !document.fonts.check || document.fonts.check('900 1em Outfit');
+      if (isLoaded && !fontHandled) {
+        fontHandled = true;
+      }
+      this.updateMetrics();
+      console.log("🎨 Title Engine Metrics Updated (Fonts Loaded)");
+    };
+
+    if (document.fonts) {
+      // 1. Actively request the Outfit 900 font face for canvas rendering
+      if (document.fonts.load) {
+        document.fonts.load('900 1em Outfit').then((fonts) => {
+          if (fonts && fonts.length > 0) {
+            onFontReady();
+          }
+        }).catch(() => {});
+      }
+
+      // 2. Resolve on standard document.fonts.ready promise
+      document.fonts.ready.then(() => {
+        onFontReady();
+      });
+
+      // 3. Listen for loadingdone in case stylesheet loads asynchronously
+      document.fonts.addEventListener('loadingdone', () => {
+        onFontReady();
+      });
+
+      // 4. Fallback interval check to ensure custom font is caught promptly
+      let checkCount = 0;
+      const fontCheckTimer = setInterval(() => {
+        checkCount++;
+        if (document.fonts.check && document.fonts.check('900 1em Outfit')) {
+          clearInterval(fontCheckTimer);
+          onFontReady();
+        } else if (checkCount >= 30) {
+          clearInterval(fontCheckTimer);
+        }
+      }, 100);
+    }
+
+    // 5. Window load event guarantees all linked stylesheets are fully fetched
+    window.addEventListener('load', () => {
+      if (document.fonts && document.fonts.load) {
+        document.fonts.load('900 1em Outfit').then(onFontReady).catch(() => {});
+      } else {
+        onFontReady();
+      }
+    });
   },
 
   initWebGL() {
@@ -828,29 +883,6 @@ const TitleEngine = {
       if (letter.char === 'l' && (i === 2 || i === 3)) return null;
       return { letter, state: this.updateLetterState(letter, dt, y, startX, floor) };
     });
-
-    // Phantom 'e' hint over the Jolly 'o' (index 1)
-    // Render a faint ghost 'e' to hint the player can toggle it
-    const jollyO = this.interactiveLetters[1];
-    if (jollyO && !this.jellyMode) {
-      const oState = states[1] ? states[1].state : null;
-      if (oState && jollyO.char === 'o' && jollyO.anim.mode === 'idle') {
-        // Pulse the opacity gently to draw attention
-        const pulse = 0.09 + Math.sin(this.accumulatedTime * 0.0015) * 0.05;
-        ctx.save();
-        ctx.font = metrics.font;
-        ctx.letterSpacing = metrics.spacing;
-        ctx.textBaseline = 'middle';
-        ctx.globalAlpha = pulse;
-        ctx.fillStyle = '#ffffff';
-        ctx.translate(oState.x, oState.y);
-        ctx.rotate(oState.rot);
-        ctx.scale(oState.scaleX, oState.scaleY);
-        ctx.fillText('e', -jollyO.width / 2, 0);
-        ctx.restore();
-        ctx.globalAlpha = 1.0;
-      }
-    }
 
     // 2. Background Pass (z <= 0)
     states.forEach(item => {
@@ -1555,6 +1587,14 @@ const TitleEngine = {
         const fontSize = parseFloat(this.metrics.font.split(' ')[1]) || 80;
         NewtonsCradle.trigger(this, null, fontSize);
       }
+    } else if (e.key === 'c' || e.key === 'C') {
+      console.log("⌨️ Key 'c' pressed (Starfield mode toggle)");
+      const cLetter = this.interactiveLetters.find(l => l.char === 'c' && l.index === 9);
+      if (cLetter) {
+        this.handleStarfieldToggle(cLetter);
+      } else if (window.toggleStarfieldMode) {
+        window.toggleStarfieldMode();
+      }
     } else if (e.key === '7') {
       console.log("⌨️ Key '7' pressed (Cycling collision sound)");
       NewtonsCradle.cycleCollisionSound(this);
@@ -1569,7 +1609,7 @@ const TitleEngine = {
     if (this.jellyMode) return;
     const o1 = this.interactiveLetters[1];
     if (!o1) {
-      console.warn("⚠️ Jolly 'o' letter not initialized yet.");
+      console.warn("⚠️ Jolly 'o' letter not initialised yet.");
       return;
     }
 

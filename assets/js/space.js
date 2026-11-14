@@ -165,50 +165,128 @@
     for (let i = 0; i < stars.length; i++) {
       const s = stars[i];
       s.twinkle += s.ts;
-      let op = s.opacity * (0.7 + 0.3 * Math.sin(s.twinkle));
-      if (mode >= 1) op = Math.min(1.0, op * 1.6); // Boost opacity for warp modes
 
       const px = s.x + (smoothMouse.x - 0.5) * s.r * 12;
       const py = s.y + (smoothMouse.y - 0.5) * s.r * 12;
 
-      let col = s.sat > 0 ? `hsla(${s.hue},${s.sat}%, 90%, ${op})` : `rgba(240,240,255, ${op})`;
-      
-      // Mode 3: Hyperspace (Rainbow stars)
-      if (mode === 3) {
-        col = `hsla(${(accumulatedTime * 0.1 + i * 2) % 360}, 80%, 70%, ${op})`;
-      }
+      let op = s.opacity * (0.7 + 0.3 * Math.sin(s.twinkle));
 
       if (mode >= 1) { // Warp, Warpspeed, or Hyperspace
         let dx = s.x - centerX, dy = s.y - centerY;
-        
+
         let f = s.r * 0.0005 + 0.0001;
-        if (mode === 1) f *= 1.2; // Slight speed boost for basic warp
-        if (mode === 2) f *= 12; // Warpspeed
-        if (mode === 3) f *= 35; // Hyperspace
-        
+        if (mode === 1) f *= 1.2;  // Gentle warp
+        if (mode === 2) f *= 12;   // Warpspeed
+        if (mode === 3) f *= 22;   // Hyperspace: fast & exhilarating without strobe teleports
+
         let vx = dx * f, vy = dy * f;
         s.x += vx; s.y += vy;
 
         if (s.x < -100 || s.x > W + 100 || s.y < -100 || s.y > H + 100) {
           let angle = Math.random() * Math.PI * 2;
-          let dist = Math.random() * 50;
+          let dist = Math.random() * 35;
           s.x = centerX + Math.cos(angle) * dist;
           s.y = centerY + Math.sin(angle) * dist;
         }
 
-        cx.strokeStyle = col;
-        cx.lineWidth = Math.max(0.8, s.r * (mode >= 2 ? 2.5 : 1.5)); // Boost thickness
-        cx.beginPath(); 
-        cx.moveTo(px, py); 
-        
-        // Longer trails for higher modes
-        let trailLength = 5; // Basic warp trails
-        if (mode === 2) trailLength = 12;
-        if (mode === 3) trailLength = 25;
-        
-        cx.lineTo(px - vx * trailLength, py - vy * trailLength); 
-        cx.stroke();
+        // True 3D perspective:
+        // Vanishing point is at viewport centre (furthest from camera).
+        // Screen edges are in the foreground (closest to camera).
+        const distFromCentre = Math.hypot(px - centerX, py - centerY);
+        const maxDist = Math.hypot(centerX, centerY);
+        const cameraProximity = Math.min(1.0, distFromCentre / (maxDist * 0.85));
+
+        // Fade in stars as they leave the vanishing point so they do not pop in abruptly
+        const centreFade = Math.min(1.0, Math.max(0.05, distFromCentre / 60));
+        op = Math.min(1.0, op * 1.5 * centreFade);
+
+        let col = s.sat > 0 ? `hsla(${s.hue},${s.sat}%, 90%, ${op})` : `rgba(240,240,255, ${op})`;
+        if (mode === 3) {
+          // Vibrant rainbow hue per star, shifting smoothly over time
+          col = `hsla(${(accumulatedTime * 0.12 + i * 2.5) % 360}, 95%, 65%, ${op})`;
+        }
+
+        // Dynamic trail length based on mode and camera proximity
+        const baseTrail = mode === 3 ? 24 : (mode === 2 ? 16 : 7);
+        const trailLength = baseTrail * (0.2 + 0.8 * cameraProximity);
+
+        let tx = px - vx * trailLength;
+        let ty = py - vy * trailLength;
+        let streakDx = px - tx;
+        let streakDy = py - ty;
+        let streakLen = Math.hypot(streakDx, streakDy);
+
+        // A star's streak must NEVER overshoot past the vanishing point centre!
+        // Clamping ensures trails always taper neatly back toward the centre rather than crossing hemispheres.
+        const maxTrailDist = Math.max(0, distFromCentre - 2);
+        if (streakLen > maxTrailDist && streakLen > 0.001) {
+          const clampScale = maxTrailDist / streakLen;
+          tx = px - streakDx * clampScale;
+          ty = py - streakDy * clampScale;
+          streakDx = px - tx;
+          streakDy = py - ty;
+          streakLen = Math.hypot(streakDx, streakDy);
+        }
+
+        // Dynamic thickness:
+        // Ultra-fine hairline (0.35px) far away at the centre,
+        // swelling up to dramatic width (up to 7.0px in Hyperspace) right beside the camera!
+        const maxThickness = mode === 3 ? 7.2 : (mode === 2 ? 5.5 : 3.5);
+        const headW = 0.35 + Math.pow(cameraProximity, 1.8) * maxThickness * (s.r / 1.2);
+
+        // Taper along the streak: tail is deeper in space, so it tapers down
+        const tailDist = Math.hypot(tx - centerX, ty - centerY);
+        const tailProximity = Math.min(1.0, tailDist / (maxDist * 0.85));
+        const tailW = Math.max(0.15, 0.2 + Math.pow(tailProximity, 1.8) * maxThickness * 0.2 * (s.r / 1.2));
+
+        if (streakLen < 1.2) {
+          cx.fillStyle = col;
+          cx.beginPath();
+          cx.arc(px, py, headW * 0.5, 0, Math.PI * 2);
+          cx.fill();
+        } else {
+          const nx = -streakDy / streakLen;
+          const ny = streakDx / streakLen;
+          const dirX = streakDx / streakLen;
+          const dirY = streakDy / streakLen;
+
+          // Draw tapered energy beam from tail to head
+          cx.fillStyle = col;
+          cx.beginPath();
+          cx.moveTo(px + dirX * headW * 0.5, py + dirY * headW * 0.5);
+          cx.lineTo(px + nx * (headW * 0.5), py + ny * (headW * 0.5));
+          cx.lineTo(tx + nx * (tailW * 0.5), ty + ny * (tailW * 0.5));
+          cx.lineTo(tx - nx * (tailW * 0.5), ty - ny * (tailW * 0.5));
+          cx.lineTo(px - nx * (headW * 0.5), py - ny * (headW * 0.5));
+          cx.closePath();
+          cx.fill();
+
+          // Anti-aliased centerline
+          cx.strokeStyle = col;
+          cx.lineWidth = Math.max(0.4, headW * 0.5);
+          cx.beginPath();
+          cx.moveTo(px, py);
+          cx.lineTo(tx, ty);
+          cx.stroke();
+
+          // Foreground beam cores:
+          // In mode 3 (Hyperspace), use a high-lightness rainbow tint so colors remain dazzling and saturated.
+          // In mode 1 & 2, use a crisp white-hot core.
+          if (headW > 2.6 && op > 0.35) {
+            if (mode === 3) {
+              cx.strokeStyle = `hsla(${(accumulatedTime * 0.12 + i * 2.5) % 360}, 100%, 88%, ${op * 0.95})`;
+            } else {
+              cx.strokeStyle = `rgba(255, 255, 255, ${op * 0.9})`;
+            }
+            cx.lineWidth = Math.max(0.6, headW * 0.28);
+            cx.beginPath();
+            cx.moveTo(px, py);
+            cx.lineTo(tx, ty);
+            cx.stroke();
+          }
+        }
       } else {
+        let col = s.sat > 0 ? `hsla(${s.hue},${s.sat}%, 90%, ${op})` : `rgba(240,240,255, ${op})`;
         cx.fillStyle = col;
         // Use fillRect for all stars — avoids expensive path/arc construction per star
         cx.fillRect(px - s.r, py - s.r, s.r * 2, s.r * 2);
@@ -232,8 +310,16 @@
 
   // Global toggle function for Title Engine to call
   window.toggleStarfieldMode = function() {
-    window.starfieldMode = (window.starfieldMode + 1) % 4;
+    const prevMode = window.starfieldMode || 0;
+    window.starfieldMode = (prevMode + 1) % 4;
     console.log("🌌 Starfield Mode:", window.starfieldMode);
+
+    // When dropping back out of warp into normal drift (mode 0),
+    // re-initialise stars across the full viewport so they do not cluster around the warp centre.
+    if (window.starfieldMode === 0 && prevMode !== 0) {
+      initStars(300);
+    }
+
     return window.starfieldMode;
   };
 })();

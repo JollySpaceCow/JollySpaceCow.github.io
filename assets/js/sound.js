@@ -9,6 +9,24 @@ const SoundEngine = {
   buffers: {},
   unlocked: false,
 
+  // Audio routing nodes
+  masterGain: null,
+  dryGain: null,
+  reverbSend: null,
+  reverbGain: null,
+  reverbFilterHp: null,
+  reverbFilterLp: null,
+  convolver: null,
+
+  // Reverb acoustics configuration
+  reverb: {
+    enabled: true,
+    decay: 1.8,       // Tail length in seconds (RT60)
+    preDelay: 0.018,   // Pre-delay in seconds
+    wet: 0.28,        // Wet reverb output level
+    dry: 0.95,        // Direct dry output level
+  },
+
   // ll toggle state
   llToggle: false,
 
@@ -72,8 +90,14 @@ const SoundEngine = {
   },
 
   init() {
-    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) {
+      console.warn('🔇 Web Audio API not supported in this browser.');
+      return;
+    }
+    this.ctx = new AudioCtx();
     this.unlocked = true;
+    this.setupAudioGraph();
     this.preload();
 
     const resume = () => {
@@ -86,7 +110,149 @@ const SoundEngine = {
 
     this.patchTitleEngine();
     this.patchMrFinance();
-    console.log('🔊 Sound Engine Initialized');
+    console.log('🔊 Sound Engine Initialised');
+  },
+
+  /**
+   * Configures the master routing graph, dry output bus, and convolution reverb bus.
+   */
+  setupAudioGraph() {
+    if (!this.ctx) return;
+
+    // Master destination bus
+    this.masterGain = this.ctx.createGain();
+    this.masterGain.gain.value = 1.0;
+    this.masterGain.connect(this.ctx.destination);
+
+    // Dry bus (direct audio)
+    this.dryGain = this.ctx.createGain();
+    this.dryGain.gain.value = this.reverb.dry;
+    this.dryGain.connect(this.masterGain);
+
+    // Reverb bus
+    this.reverbSend = this.ctx.createGain();
+    this.reverbSend.gain.value = 1.0;
+
+    // High-pass filter cuts low-frequency rumble (sub-bass impacts) below 160Hz
+    this.reverbFilterHp = this.ctx.createBiquadFilter();
+    this.reverbFilterHp.type = 'highpass';
+    this.reverbFilterHp.frequency.value = 160;
+
+    // Low-pass filter tames harsh highs above 4500Hz for a warm cosmic acoustic feel
+    this.reverbFilterLp = this.ctx.createBiquadFilter();
+    this.reverbFilterLp.type = 'lowpass';
+    this.reverbFilterLp.frequency.value = 4500;
+
+    // Convolver node loaded with algorithmic stereo impulse response
+    this.convolver = this.ctx.createConvolver();
+    this.convolver.buffer = this.buildImpulseResponse(this.reverb.decay, this.reverb.preDelay);
+
+    // Wet output gain
+    this.reverbGain = this.ctx.createGain();
+    this.reverbGain.gain.value = this.reverb.enabled ? this.reverb.wet : 0;
+
+    // Connect reverb signal path
+    this.reverbSend.connect(this.reverbFilterHp);
+    this.reverbFilterHp.connect(this.reverbFilterLp);
+    this.reverbFilterLp.connect(this.convolver);
+    this.convolver.connect(this.reverbGain);
+    this.reverbGain.connect(this.masterGain);
+  },
+
+  /**
+   * Synthesises a stereo impulse response with early reflections,
+   * frequency damping, and exponential decay.
+   */
+  buildImpulseResponse(decay = 1.8, preDelay = 0.018) {
+    const sampleRate = this.ctx.sampleRate;
+    const length = Math.floor(sampleRate * (decay + preDelay));
+    const impulse = this.ctx.createBuffer(2, length, sampleRate);
+    const left = impulse.getChannelData(0);
+    const right = impulse.getChannelData(1);
+    const preDelaySamples = Math.floor(sampleRate * preDelay);
+
+    // Early reflection taps (subtle spatial cues)
+    const earlyTaps = [
+      { delay: 0.009, gain: 0.35, pan: -0.4 },
+      { delay: 0.017, gain: 0.28, pan: 0.5 },
+      { delay: 0.026, gain: 0.22, pan: -0.3 },
+      { delay: 0.038, gain: 0.18, pan: 0.2 },
+      { delay: 0.052, gain: 0.12, pan: -0.1 }
+    ];
+
+    for (const tap of earlyTaps) {
+      const tapSample = Math.floor(sampleRate * (preDelay + tap.delay));
+      if (tapSample < length) {
+        const leftGain = tap.gain * (0.5 - tap.pan * 0.5);
+        const rightGain = tap.gain * (0.5 + tap.pan * 0.5);
+        left[tapSample] += leftGain;
+        right[tapSample] += rightGain;
+      }
+    }
+
+    // Diffuse stereo reverberant tail with air absorption damping
+    let lpL = 0;
+    let lpR = 0;
+    const damping = 0.08;
+
+    for (let i = preDelaySamples; i < length; i++) {
+      const t = (i - preDelaySamples) / sampleRate;
+      const envelope = Math.exp(-t * (3.0 / decay));
+
+      const whiteL = (Math.random() * 2 - 1) * envelope;
+      const whiteR = (Math.random() * 2 - 1) * envelope;
+
+      lpL = lpL + (whiteL - lpL) * (1 - damping * Math.min(1, t / 0.8));
+      lpR = lpR + (whiteR - lpR) * (1 - damping * Math.min(1, t / 0.8));
+
+      left[i] += lpL;
+      right[i] += lpR;
+    }
+
+    // Normalise peak amplitude
+    let maxAmp = 0;
+    for (let i = 0; i < length; i++) {
+      if (Math.abs(left[i]) > maxAmp) maxAmp = Math.abs(left[i]);
+      if (Math.abs(right[i]) > maxAmp) maxAmp = Math.abs(right[i]);
+    }
+    if (maxAmp > 0) {
+      for (let i = 0; i < length; i++) {
+        left[i] /= maxAmp;
+        right[i] /= maxAmp;
+      }
+    }
+
+    return impulse;
+  },
+
+  /**
+   * Adjusts the wet reverb level (0.0 to 1.0).
+   */
+  setReverbWet(level = 0.28) {
+    this.reverb.wet = Math.max(0, Math.min(1, level));
+    if (this.reverbGain && this.ctx) {
+      this.reverbGain.gain.setTargetAtTime(this.reverb.enabled ? this.reverb.wet : 0, this.ctx.currentTime, 0.05);
+    }
+  },
+
+  /**
+   * Enables or disables reverb processing.
+   */
+  toggleReverb(enable = !this.reverb.enabled) {
+    this.reverb.enabled = Boolean(enable);
+    if (this.reverbGain && this.ctx) {
+      this.reverbGain.gain.setTargetAtTime(this.reverb.enabled ? this.reverb.wet : 0, this.ctx.currentTime, 0.05);
+    }
+  },
+
+  /**
+   * Updates reverb decay time and rebuilds the impulse response buffer.
+   */
+  setReverbDecay(seconds = 1.8) {
+    this.reverb.decay = Math.max(0.2, Math.min(6.0, seconds));
+    if (this.convolver && this.ctx) {
+      this.convolver.buffer = this.buildImpulseResponse(this.reverb.decay, this.reverb.preDelay);
+    }
   },
 
   async preload() {
@@ -104,7 +270,7 @@ const SoundEngine = {
     console.log('🔊 Sounds preloaded:', Object.keys(this.buffers));
   },
 
-  play(key, volume = 1.0, pitch = 1.0) {
+  play(key, volume = 1.0, pitch = 1.0, reverbSend = 1.0) {
     if (!this.ctx || !this.buffers[key]) return;
     if (this.ctx.state === 'suspended') this.ctx.resume();
     const source = this.ctx.createBufferSource();
@@ -113,7 +279,26 @@ const SoundEngine = {
     const gain = this.ctx.createGain();
     gain.gain.value = volume;
     source.connect(gain);
-    gain.connect(this.ctx.destination);
+
+    // Direct dry signal
+    if (this.dryGain) {
+      gain.connect(this.dryGain);
+    } else {
+      gain.connect(this.ctx.destination);
+    }
+
+    // Reverb send
+    if (this.reverbSend && reverbSend > 0) {
+      if (reverbSend === 1.0) {
+        gain.connect(this.reverbSend);
+      } else {
+        const sendGain = this.ctx.createGain();
+        sendGain.gain.value = reverbSend;
+        gain.connect(sendGain);
+        sendGain.connect(this.reverbSend);
+      }
+    }
+
     source.start(0);
   },
 
@@ -131,7 +316,18 @@ const SoundEngine = {
     gain.gain.value = 0;
 
     osc.connect(gain);
-    gain.connect(this.ctx.destination);
+
+    // Connect to dry and reverb buses
+    if (this.dryGain) {
+      gain.connect(this.dryGain);
+    } else {
+      gain.connect(this.ctx.destination);
+    }
+
+    if (this.reverbSend) {
+      gain.connect(this.reverbSend);
+    }
+
     osc.start();
 
     this.oSpinNodes = { osc, gain };

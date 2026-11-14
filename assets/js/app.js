@@ -5,11 +5,30 @@
 
 const App = {
   init() {
+    this.cleanAddressBarUrl();
     this.registerServiceWorker();
     this.initNavigation();
     this.initFooter();
     this.initMooSound();
-    console.log("🚀 Jolly Space Cow App Initialized");
+    console.log("🚀 Jolly Space Cow App Initialised");
+  },
+
+  /**
+   * Cleans trailing .html or index.html from the browser address bar.
+   */
+  cleanAddressBarUrl() {
+    try {
+      const pathname = window.location.pathname;
+      if (pathname.endsWith('/index.html') || pathname === '/index.html') {
+        const cleanPath = pathname.replace(/\/index\.html$/, '/') + window.location.search + window.location.hash;
+        window.history.replaceState(null, '', cleanPath);
+      } else if (pathname.endsWith('.html')) {
+        const cleanPath = pathname.replace(/\.html$/, '') + window.location.search + window.location.hash;
+        window.history.replaceState(null, '', cleanPath);
+      }
+    } catch {
+      // Gracefully ignore in restrictive environments
+    }
   },
 
   /**
@@ -42,12 +61,19 @@ const App = {
    * Highlights the active navigation link based on the current URL.
    */
   initNavigation() {
-    const currentPath = window.location.pathname.split('/').pop() || 'index.html';
+    // Normalise current pathname (e.g. '/videos.html' -> 'videos', '/' -> '', '/index.html' -> '')
+    const rawPath = window.location.pathname.replace(/\/index\.html$/, '/').replace(/\.html$/, '');
+    let cleanCurrent = rawPath.replace(/^\/+|\/+$/g, '');
+    if (cleanCurrent === 'home') cleanCurrent = '';
+
     const navLinks = document.querySelectorAll('.nav-links a');
     
     navLinks.forEach(link => {
-      const linkPath = link.getAttribute('href');
-      if (linkPath === currentPath) {
+      const href = link.getAttribute('href') || '';
+      let cleanHref = href.replace(/\/index\.html$/, '/').replace(/\.html$/, '').replace(/^\/+|\/+$/g, '').replace(/^\.\/?/, '');
+      if (cleanHref === 'home') cleanHref = '';
+
+      if (cleanCurrent === cleanHref) {
         link.classList.add('active');
       } else {
         link.classList.remove('active');
@@ -85,7 +111,7 @@ const App = {
    */
   /**
    * High-performance Moo Interaction System
-   * Optimized for "senior-grade" spamming and low memory churn.
+   * Optimised for "senior-grade" spamming and low memory churn.
    */
   initMooSound() {
     const kicker = document.querySelector('.hero-kicker');
@@ -109,7 +135,7 @@ const App = {
             setTimeout(reject, 1000);
           });
           workingPath = path;
-          // 2. Initialize Pool once path is found
+          // 2. Initialise Pool once path is found
           for (let i = 0; i < POOL_SIZE; i++) audioPool.push(new Audio(workingPath));
           console.log(`🔊 Moo System: Using ${workingPath}`);
           break;
@@ -122,8 +148,10 @@ const App = {
     discoverPath();
 
     kicker.addEventListener('click', (e) => {
-      // 3. Optimized Playback
-      if (workingPath && audioPool.length > 0) {
+      // 3. Optimised Playback (routes through SoundEngine with reverb when available)
+      if (window.SoundEngine && window.SoundEngine.buffers && window.SoundEngine.buffers.moo) {
+        window.SoundEngine.play('moo', 0.5);
+      } else if (workingPath && audioPool.length > 0) {
         const sound = audioPool[poolIndex];
         sound.currentTime = 0;
         sound.play().catch(() => {});
@@ -148,5 +176,5 @@ const App = {
   }
 };
 
-// Initialize on DOM Load
+// Initialise on DOM Load
 document.addEventListener('DOMContentLoaded', () => App.init());

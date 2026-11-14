@@ -11,7 +11,7 @@
 // deleted on activate and all pages/assets are re-fetched on next visit.
 // ───────────────────────────────────────────────────────────────────────────────
 
-const CACHE_NAME = 'jsc-2026-10-31';
+const CACHE_NAME = 'jsc-2026-11-14';
 
 const PRECACHE_URLS = [
   './',
@@ -87,6 +87,22 @@ self.addEventListener('fetch', event => {
           caches.match(request)
             .then(cached => cached || caches.match('./offline.html'))
         )
+    );
+    return;
+  }
+
+  // Network-first for scripts and styles so active development and updates land immediately
+  if (request.destination === 'script' || request.destination === 'style') {
+    event.respondWith(
+      fetch(request)
+        .then(response => {
+          if (response.ok && request.url.startsWith(self.location.origin)) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then(cache => cache.put(request, clone));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request))
     );
     return;
   }
