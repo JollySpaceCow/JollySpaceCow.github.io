@@ -534,7 +534,7 @@ const TitleEngine = {
     let fontHandled = false;
 
     const onFontReady = () => {
-      const isLoaded = !document.fonts || !document.fonts.check || document.fonts.check('900 1em Outfit');
+      const isLoaded = !document.fonts || !document.fonts.check || document.fonts.check('900 1em Outfit', 'Jolly Space Cow');
       if (isLoaded && !fontHandled) {
         fontHandled = true;
       }
@@ -545,7 +545,7 @@ const TitleEngine = {
     if (document.fonts) {
       // 1. Actively request the Outfit 900 font face for canvas rendering
       if (document.fonts.load) {
-        document.fonts.load('900 1em Outfit').then((fonts) => {
+        document.fonts.load('900 1em Outfit', 'Jolly Space Cow').then((fonts) => {
           if (fonts && fonts.length > 0) {
             onFontReady();
           }
@@ -566,23 +566,27 @@ const TitleEngine = {
       let checkCount = 0;
       const fontCheckTimer = setInterval(() => {
         checkCount++;
-        if (document.fonts.check && document.fonts.check('900 1em Outfit')) {
+        if (document.fonts.check && document.fonts.check('900 1em Outfit', 'Jolly Space Cow')) {
           clearInterval(fontCheckTimer);
           onFontReady();
-        } else if (checkCount >= 30) {
+        } else if (checkCount >= 60) {
           clearInterval(fontCheckTimer);
         }
       }, 100);
     }
 
     // 5. Window load event guarantees all linked stylesheets are fully fetched
-    window.addEventListener('load', () => {
-      if (document.fonts && document.fonts.load) {
-        document.fonts.load('900 1em Outfit').then(onFontReady).catch(() => {});
-      } else {
-        onFontReady();
-      }
-    });
+    if (document.readyState === 'complete') {
+      onFontReady();
+    } else {
+      window.addEventListener('load', () => {
+        if (document.fonts && document.fonts.load) {
+          document.fonts.load('900 1em Outfit', 'Jolly Space Cow').then(onFontReady).catch(() => {});
+        } else {
+          onFontReady();
+        }
+      });
+    }
   },
 
   initWebGL() {

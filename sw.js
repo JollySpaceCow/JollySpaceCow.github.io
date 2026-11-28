@@ -11,7 +11,7 @@
 // deleted on activate and all pages/assets are re-fetched on next visit.
 // ───────────────────────────────────────────────────────────────────────────────
 
-const CACHE_NAME = 'jsc-2026-11-14';
+const CACHE_NAME = 'jsc-2026-11-28';
 
 const PRECACHE_URLS = [
   './',
@@ -29,6 +29,11 @@ const PRECACHE_URLS = [
   './assets/css/videos.css',
   './assets/css/games.css',
   './assets/css/gallery.css',
+  
+  // Fonts
+  './assets/fonts/outfit-latin.woff2',
+  './assets/fonts/outfit-latin-ext.woff2',
+  './assets/fonts/inter-latin.woff2',
   
   // Scripts
   './assets/js/app.js',
