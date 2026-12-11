@@ -31,7 +31,7 @@
   document.addEventListener('mousemove', e => { mx = e.clientX; my = e.clientY; });
 
   function tick() {
-    dot.style.left = mx+'px'; dot.style.top = my+'px';
+    dot.style.transform = `translate3d(${mx}px, ${my}px, 0) translate(-50%, -50%) ${isHovering ? 'scale(0.5)' : 'scale(1)'}`;
     
     let prx = rx, pry = ry;
     rx += (mx-rx)*0.25; ry += (my-ry)*0.25;
@@ -95,7 +95,7 @@
         };
         
         let curveDist = Math.hypot(p1.x - p0.x, p1.y - p0.y) + Math.hypot(p2.x - p1.x, p2.y - p1.y);
-        let steps = Math.max(1, Math.ceil(curveDist / 2)); // 1 point per 2 pixels
+        let steps = Math.max(1, Math.ceil(curveDist / 8)); // Optimised step density for smooth spline without excessive draw calls
         
         for (let s = 0; s < steps; s++) {
           let t = s / steps;
@@ -168,8 +168,8 @@
     document.querySelectorAll('a, button, .pill, .wide-cat-wrap, .cat-container, .scrub-viewport, [onclick]').forEach(el => {
       if(el.dataset.cursorBound) return;
       el.dataset.cursorBound = "true";
-      el.addEventListener('mouseenter', () => { isHovering = true; dot.style.transform='translate(-50%,-50%) scale(0.5)'; dot.style.backgroundColor='rgba(255,230,150,0.5)'; });
-      el.addEventListener('mouseleave', () => { isHovering = false; dot.style.transform='translate(-50%,-50%) scale(1)'; dot.style.backgroundColor='var(--accent, #c8a96e)'; });
+      el.addEventListener('mouseenter', () => { isHovering = true; dot.style.backgroundColor='rgba(255,230,150,0.5)'; });
+      el.addEventListener('mouseleave', () => { isHovering = false; dot.style.backgroundColor='var(--accent, #c8a96e)'; });
     });
   };
   initHover();

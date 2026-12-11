@@ -47,6 +47,28 @@ const Physics = {
   },
 
   /**
+   * Computes the signed distance from a point to a polygon boundary.
+   * Positive values mean inside the polygon; negative values mean outside.
+   */
+  getSignedDistanceToPolygon(p, polygon) {
+    if (!polygon || polygon.length < 3) return -Infinity;
+    let minDist = Infinity;
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+      const a = polygon[j];
+      const b = polygon[i];
+      const abx = b.x - a.x;
+      const aby = b.y - a.y;
+      const lenSq = abx * abx + aby * aby;
+      const t = lenSq > 0 ? Math.max(0, Math.min(1, ((p.x - a.x) * abx + (p.y - a.y) * aby) / lenSq)) : 0;
+      const projX = a.x + t * abx;
+      const projY = a.y + t * aby;
+      const dist = Math.hypot(p.x - projX, p.y - projY);
+      if (dist < minDist) minDist = dist;
+    }
+    return this.isPointInPolygon(p, polygon) ? minDist : -minDist;
+  },
+
+  /**
    * Transforms a set of points based on translation, scale, and rotation.
    */
   getTransformedHull(hull, tx, ty, sx, sy, rot, ox, oy) {

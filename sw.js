@@ -11,7 +11,7 @@
 // deleted on activate and all pages/assets are re-fetched on next visit.
 // ───────────────────────────────────────────────────────────────────────────────
 
-const CACHE_NAME = 'jsc-2026-11-28';
+const CACHE_NAME = 'jsc-2026-12-11';
 
 const PRECACHE_URLS = [
   './',

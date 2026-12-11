@@ -464,7 +464,8 @@ const TitleEngine = {
   metrics: { font: '', spacing: '0px', dpr: 1, totalWidth: 0, y: 0, startX: 0 },
   interactiveLetters: [], // Array of { char, index, relX, width, anim: { mode, start, ... } }
   particles: [], // Array of active smoke particles
-  cachedHulls: {}, 
+  cachedHulls: {},
+  cachedTightHulls: {},
   isSpacePaused: false,
   playTransition: 0, // 0 = playing (ll), 1 = paused (triangle)
   oSwapping: false,
@@ -472,6 +473,10 @@ const TitleEngine = {
   colorMode: 0, 
   yClickCount: 0,
   currentHue: 0,
+  lastHue: 0,
+  hueRoster: [],
+  hueRosterIndex: 0,
+  fontReady: false,
 
   // --- Jelly Easter Egg ---
   jellyMode: false,       // True once the jelly easter egg is activated
@@ -507,6 +512,7 @@ const TitleEngine = {
     this.canvas = document.getElementById('voronoi-canvas');
     if (!this.canvas) return;
     this.ctx = this.canvas.getContext('2d');
+    this.wrapperEl = document.querySelector('.hero-title-wrapper');
     
     if (this.canvas.parentElement !== document.body) {
       document.body.appendChild(this.canvas);
@@ -516,11 +522,14 @@ const TitleEngine = {
     this.canvas.style.left = '0px';
     this.canvas.style.zIndex = '50';
     this.canvas.style.pointerEvents = 'none';
+    this.canvas.style.opacity = '0';
+    this._lastCanvasOpacity = '0';
 
     this.initWebGL();
     this.bindEvents();
     this.handleResize();
     this.initFontLoading();
+    this.initialiseHueRoster();
 
     requestAnimationFrame((t) => this.render(t));
     console.log("🎨 Title Engine Initialised");
@@ -533,14 +542,19 @@ const TitleEngine = {
   initFontLoading() {
     let fontHandled = false;
 
-    const onFontReady = () => {
-      const isLoaded = !document.fonts || !document.fonts.check || document.fonts.check('900 1em Outfit', 'Jolly Space Cow');
+    const onFontReady = (force = false) => {
+      const isLoaded = force || !document.fonts || !document.fonts.check || document.fonts.check('900 1em Outfit', 'Jolly Space Cow');
       if (isLoaded && !fontHandled) {
         fontHandled = true;
+        this.fontReady = true;
+        this.updateMetrics();
+        console.log("🎨 Title Engine Metrics Updated (Fonts Loaded)");
       }
-      this.updateMetrics();
-      console.log("🎨 Title Engine Metrics Updated (Fonts Loaded)");
     };
+
+    if (!document.fonts || !document.fonts.check || document.fonts.check('900 1em Outfit', 'Jolly Space Cow')) {
+      onFontReady();
+    }
 
     if (document.fonts) {
       // 1. Actively request the Outfit 900 font face for canvas rendering
@@ -571,6 +585,7 @@ const TitleEngine = {
           onFontReady();
         } else if (checkCount >= 60) {
           clearInterval(fontCheckTimer);
+          onFontReady(true);
         }
       }, 100);
     }
@@ -677,6 +692,7 @@ const TitleEngine = {
     this.metrics.dpr = window.devicePixelRatio || 1;
     const comp = window.getComputedStyle(seoTitle);
     const fontSize = parseFloat(comp.fontSize) * this.metrics.dpr;
+    this.metrics.fontSize = fontSize;
     this.metrics.font = `${comp.fontWeight} ${fontSize}px ${comp.fontFamily}`;
     const letterSpacingPx = parseFloat(comp.letterSpacing);
     this.metrics.spacing = isNaN(letterSpacingPx) ? '0px' : (letterSpacingPx * this.metrics.dpr) + 'px';
@@ -687,6 +703,8 @@ const TitleEngine = {
     
     const text = seoTitle.textContent.replace(/\s+/g, ' ').trim();
     this.metrics.totalWidth = tempCtx.measureText(text).width;
+
+    this.updateLayoutMetrics();
 
     const oldLetters = this.interactiveLetters;
     this.interactiveLetters = [];
@@ -712,6 +730,18 @@ const TitleEngine = {
     this.updateHulls();
   },
 
+  updateLayoutMetrics() {
+    const seoTitle = document.getElementById('seo-title');
+    if (!seoTitle) return;
+    const rect = seoTitle.getBoundingClientRect();
+    const dpr = this.metrics.dpr || (window.devicePixelRatio || 1);
+    const fontSize = this.metrics.fontSize || 0;
+    this.metrics.rect = rect;
+    this.metrics.y = (rect.top + rect.height / 2) * dpr + (fontSize * 0.05);
+    this.metrics.startX = (rect.left + rect.width / 2) * dpr - (this.metrics.totalWidth / 2);
+    this.metrics.floor = (window.innerHeight - 50) * dpr;
+  },
+
   handleResize() {
     const dpr = window.devicePixelRatio || 1;
     this.metrics.dpr = dpr;
@@ -726,7 +756,7 @@ const TitleEngine = {
       
       // Dynamic WebGL resolution scale:
       // Use a lower scale on mobile/touch devices (high DPR + small GPU = lag).
-      // Desktop keeps the original 0.5 for crisp, sharp caustics.
+      // Desktop keeps the original 0.5 scale for razor-sharp, crisp caustics.
       const isMobile = window.matchMedia('(max-width: 768px)').matches ||
         (navigator.maxTouchPoints > 0 && window.innerWidth < 1024);
       const scale = isMobile ? 0.22 : 0.5;
@@ -734,6 +764,8 @@ const TitleEngine = {
       this.webgl.canvas.height = Math.floor(height * scale);
       this.webgl.gl.viewport(0, 0, this.webgl.canvas.width, this.webgl.canvas.height);
       this.updateMetrics();
+    } else {
+      this.updateLayoutMetrics();
     }
   },
 
@@ -741,18 +773,23 @@ const TitleEngine = {
     if (!this.metrics.font) return;
     const uniqueChars = [...new Set(this.interactiveLetters.map(l => l.char))];
     this.cachedHulls = {};
+    this.cachedTightHulls = {};
     uniqueChars.forEach(char => {
-      if (char.trim()) this.cachedHulls[char] = this.calculateHullForLetter(char);
+      if (char.trim()) {
+        this.cachedHulls[char] = this.calculateHullForLetter(char);
+        this.cachedTightHulls[char] = this.calculateHullForLetter(char, 0);
+      }
     });
   },
 
-  calculateHullForLetter(letter) {
+  calculateHullForLetter(letter, customPadding) {
     const font = this.metrics.font;
     if (!font) return [];
     const parts = font.split(' ');
     if (parts.length < 3) return [];
     
-    const fontSize = parseFloat(parts[1]);
+    const dpr = this.metrics.dpr || 1;
+    const fontSize = this.metrics.fontSize || parseFloat(parts[1]) || 80;
     const tempCanvas = document.createElement('canvas');
     const tempCtx = tempCanvas.getContext('2d');
     tempCtx.font = font;
@@ -766,15 +803,20 @@ const TitleEngine = {
     const data = tempCtx.getImageData(0, 0, width, height).data;
     const points = [];
     const step = Math.max(1, Math.floor(fontSize / 60));
-    const padding = 12;
+    const padX = customPadding !== undefined ? customPadding : Math.max(2 * dpr, fontSize * 0.025);
+    const padY = customPadding !== undefined ? customPadding : Math.max(3 * dpr, fontSize * 0.045);
     
     for (let y = 0; y < height; y += step) {
       for (let x = 0; x < width; x += step) {
         if (data[(y * width + x) * 4 + 3] > 10) {
-          points.push({ x: x - padding, y: (y - height / 2) - padding });
-          points.push({ x: x + padding, y: (y - height / 2) - padding });
-          points.push({ x: x - padding, y: (y - height / 2) + padding });
-          points.push({ x: x + padding, y: (y - height / 2) + padding });
+          if (padX === 0 && padY === 0) {
+            points.push({ x: x, y: y - height / 2 });
+          } else {
+            points.push({ x: x - padX, y: (y - height / 2) - padY });
+            points.push({ x: x + padX, y: (y - height / 2) - padY });
+            points.push({ x: x - padX, y: (y - height / 2) + padY });
+            points.push({ x: x + padX, y: (y - height / 2) + padY });
+          }
         }
       }
     }
@@ -782,40 +824,108 @@ const TitleEngine = {
   },
 
   /**
-   * Retrieves the interactive letter occupying canvas point (mx, my), if any.
+   * Returns the tight (unpadded) hull for a character, falling back to its padded hull.
+   */
+  getTightHull(char) {
+    return (this.cachedTightHulls && this.cachedTightHulls[char]) || this.cachedHulls[char];
+  },
+
+  /**
+   * Evaluates a single letter's hit state at canvas point, returning a candidate or null.
+   */
+  evaluateLetterCandidate(letter, point, state) {
+    if (!letter || !letter.char.trim() || !this.cachedHulls[letter.char]) return null;
+    if (Math.abs(state.scaleX) < 0.01 || Math.abs(state.scaleY) < 0.01) return null;
+
+    const hitHull = Physics.getTransformedHull(
+      this.cachedHulls[letter.char],
+      state.x, state.y, state.scaleX, state.scaleY, state.rot,
+      -letter.width / 2, 0
+    );
+    if (!Physics.isPointInPolygon(point, hitHull)) return null;
+
+    const tightHull = Physics.getTransformedHull(
+      this.getTightHull(letter.char),
+      state.x, state.y, state.scaleX, state.scaleY, state.rot,
+      -letter.width / 2, 0
+    );
+    const tightDist = Physics.getSignedDistanceToPolygon(point, tightHull);
+    return { letter, z: state.z || 0, tightDist };
+  },
+
+  /**
+   * Selects the single best hit candidate when multiple letter hitboxes overlap.
+   * Prefers foreground letters (higher z) and then the deepest/closest tight-glyph match.
+   */
+  pickBestCandidate(candidates) {
+    if (!candidates || candidates.length === 0) return null;
+    let best = candidates[0];
+    for (let i = 1; i < candidates.length; i++) {
+      const cand = candidates[i];
+      if (Math.abs(cand.z - best.z) > 1) {
+        if (cand.z > best.z) best = cand;
+      } else if (Math.abs(cand.tightDist - best.tightDist) > 1e-3) {
+        if (cand.tightDist > best.tightDist) best = cand;
+      } else if (cand.isOSwapHome && !best.isOSwapHome) {
+        best = cand;
+      }
+    }
+    return best;
+  },
+
+  /**
+   * Retrieves the best-matching interactive letter occupying canvas point (mx, my), if any.
    */
   getLetterAtPoint(mx, my) {
     if (!this.interactiveLetters || !this.interactiveLetters.length) return null;
-    const dpr = this.metrics.dpr;
-    const seoTitle = document.getElementById('seo-title');
-    if (!seoTitle) return null;
-    const rect = seoTitle.getBoundingClientRect();
-    const fontSize = parseFloat(this.metrics.font.split(' ')[1]) || 0;
-    const y = (rect.top + rect.height / 2) * dpr + (fontSize * 0.05);
-    const startX = (rect.left + rect.width / 2) * dpr - (this.metrics.totalWidth / 2);
-    const floor = (window.innerHeight - 50) * dpr;
+    const { y, startX, floor } = this.metrics;
+    if (y === undefined) return null;
 
+    const point = { x: mx, y: my };
+    const candidates = [];
     for (let i = 0; i < this.interactiveLetters.length; i++) {
       const letter = this.interactiveLetters[i];
-      if (!letter || !letter.char.trim()) continue;
-      if (!this.cachedHulls[letter.char]) continue;
+      if (!letter || !letter.char.trim() || !this.cachedHulls[letter.char]) continue;
       const state = this.updateLetterState(letter, 0, y, startX, floor);
-      const hull = Physics.getTransformedHull(this.cachedHulls[letter.char], state.x, state.y, state.scaleX, state.scaleY, state.rot, -letter.width / 2, 0);
-      if (Physics.isPointInPolygon({ x: mx, y: my }, hull)) {
-        return letter;
-      }
+      const candidate = this.evaluateLetterCandidate(letter, point, state);
+      if (candidate) candidates.push(candidate);
     }
-    return null;
+
+    const best = this.pickBestCandidate(candidates);
+    return best ? best.letter : null;
   },
 
   render(time) {
     const { ctx, metrics, webgl } = this;
     const dpr = metrics.dpr;
-    if (!this.interactiveLetters.length) return;
-    
-    const seoTitle = document.getElementById('seo-title');
-    if (!seoTitle) return;
-    const rect = seoTitle.getBoundingClientRect();
+
+    // Keep the loop alive but skip drawing until the font is loaded and
+    // metrics are valid — this prevents the brief flash of fallback-font text.
+    if (!this.fontReady || !this.interactiveLetters.length) {
+      requestAnimationFrame((t) => this.render(t));
+      return;
+    }
+
+    // Refresh layout metrics from #seo-title so the canvas tracks the wrapper's
+    // CSS fadeUp glide-in and any TrollScroll transforms in real time.
+    this.updateLayoutMetrics();
+    const rect = metrics.rect;
+    if (!rect) {
+      requestAnimationFrame((t) => this.render(t));
+      return;
+    }
+
+    // Sync canvas opacity with .hero-title-wrapper's CSS entrance animation
+    const wrapper = this.wrapperEl || (this.wrapperEl = document.querySelector('.hero-title-wrapper'));
+    const targetOpacity = wrapper ? window.getComputedStyle(wrapper).opacity : '1';
+    if (this._lastCanvasOpacity !== targetOpacity) {
+      this._lastCanvasOpacity = targetOpacity;
+      this.canvas.style.opacity = targetOpacity;
+    }
+    if (parseFloat(targetOpacity) <= 0) {
+      requestAnimationFrame((t) => this.render(t));
+      return;
+    }
 
     // 1. WebGL Background
     if (!this.lastTime) this.lastTime = time;
@@ -839,14 +949,13 @@ const TitleEngine = {
 
     const { gl, timeLoc, resLoc, hueLoc } = webgl;
 
-    // Throttle the WebGL caustics redraw during heavy physics/jelly animation.
-    // The caustics change so slowly (~0.08 rad/s) that halving the GPU update rate
-    // is completely imperceptible, but frees up the GPU exactly when the CPU
-    // is also busy running physics for 14+ letters simultaneously.
+    // WebGL Caustics update:
+    // Only throttle during heavy full-alphabet physics/jelly animations to preserve GPU compute,
+    // whilst keeping crisp 60fps updates during idle and single-letter interactions.
     const isPhysicsActive = this.interactiveLetters.some(l =>
-      l.anim.mode === 'physics' || l.anim.mode === 'jelly'
+      l.anim && (l.anim.mode === 'physics' || l.anim.mode === 'jelly')
     );
-    this._glFrame = ((this._glFrame || 0) + 1) % 2;
+    this._glFrame = ((this._glFrame || 0) + 1) % (isPhysicsActive ? 2 : 1);
     if (!isPhysicsActive || this._glFrame === 0) {
       gl.uniform1f(timeLoc, this.accumulatedTime * 0.001);
       gl.uniform2f(resLoc, webgl.canvas.width, rect.height * dpr * 0.5);
@@ -862,10 +971,10 @@ const TitleEngine = {
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#fff';
 
-    const fontSize = parseFloat(metrics.font.split(' ')[1]) || 0;
-    const y = (rect.top + rect.height / 2) * dpr + (fontSize * 0.05);
-    const startX = (rect.left + rect.width / 2) * dpr - (metrics.totalWidth / 2);
-    const floor = (window.innerHeight - 50) * dpr;
+    const fontSize = metrics.fontSize || 0;
+    const y = metrics.y;
+    const startX = metrics.startX;
+    const floor = metrics.floor;
 
     if (!this.lastPhysTime) this.lastPhysTime = time;
     const dt = Math.min((time - this.lastPhysTime) / 1000, 0.1); 
@@ -907,66 +1016,81 @@ const TitleEngine = {
     ctx.globalCompositeOperation = 'source-in';
     ctx.drawImage(webgl.canvas, 0, 0, this.canvas.width, this.canvas.height);
 
-    // --- NEW: Masked Shadow Pass ---
-    // This ensures the shadow ONLY affects the background letters
+    // --- Masked Shadow Pass ---
+    // Only affects background letters
     ctx.globalCompositeOperation = 'source-atop';
     states.forEach(item => {
       if (!item || item.state.z <= 0 || item.state.shadow <= 0) return;
       
-      const offX = 10000, offY = 10000;
       const shadowAmt = item.state.shadow;
+      // Offset text slightly above the letter baseline rather than 10,000px away,
+      // avoiding massive 10,000x10,000 blur surface allocation and freeze in Firefox.
+      const offY = -Math.max(fontSize * 2.5, 200 * dpr);
       
-      // Multi-pass for extreme darkening of the caustics
-      for (let j = 0; j < 4; j++) {
-        ctx.save();
-        ctx.shadowColor = `rgba(0, 0, 0, ${shadowAmt * 0.9})`;
-        ctx.shadowBlur = (20 + j * 15) * shadowAmt * dpr;
-        ctx.shadowOffsetX = (item.state.x - offX) + (10 * shadowAmt * dpr);
-        ctx.shadowOffsetY = (item.state.y - offY) + (50 * shadowAmt * dpr);
-        
-        ctx.translate(offX, offY);
-        ctx.rotate(item.state.rot);
-        ctx.scale(item.state.scaleX, item.state.scaleY);
-        ctx.fillText(item.letter.char, -item.letter.width / 2, 0);
-        ctx.restore();
-      }
+      ctx.save();
+      ctx.shadowColor = `rgba(0, 0, 0, ${shadowAmt * 0.95})`;
+      ctx.shadowBlur = 28 * shadowAmt * dpr;
+      ctx.shadowOffsetX = 10 * shadowAmt * dpr;
+      ctx.shadowOffsetY = (item.state.y - offY) + (35 * shadowAmt * dpr);
+      
+      ctx.translate(item.state.x, offY);
+      ctx.rotate(item.state.rot);
+      ctx.scale(item.state.scaleX, item.state.scaleY);
+      ctx.fillText(item.letter.char, -item.letter.width / 2, 0);
+      ctx.restore();
     });
 
     ctx.globalCompositeOperation = 'source-over';
 
     // 3. Foreground Pass (z > 0)
-    if (!this.offscreen) {
-      this.offscreen = document.createElement('canvas');
-      this.offscreenCtx = this.offscreen.getContext('2d');
+    // Uses a compact, reusable scratch canvas sized to the letter bounding box
+    // instead of clearing and compositing a full multi-megapixel viewport every frame.
+    if (!this.letterCanvas) {
+      this.letterCanvas = document.createElement('canvas');
+      this.letterCanvas.width = 512;
+      this.letterCanvas.height = 512;
+      this.letterCtx = this.letterCanvas.getContext('2d');
     }
-    if (this.offscreen.width !== this.canvas.width) {
-      this.offscreen.width = this.canvas.width;
-      this.offscreen.height = this.canvas.height;
-    }
+
+    const glScaleX = webgl.canvas.width / this.canvas.width;
+    const glScaleY = webgl.canvas.height / this.canvas.height;
 
     states.forEach(item => {
       if (!item || item.state.z <= 0) return;
       
-      // Draw Colored Letter to Main Canvas (Isolated via offscreen)
-      const oCtx = this.offscreenCtx;
-      oCtx.clearRect(0, 0, this.offscreen.width, this.offscreen.height);
+      const maxScale = Math.max(item.state.scaleX, item.state.scaleY);
+      const letterPad = Math.max(item.letter.width, fontSize) * maxScale * 1.4;
+      const boxW = Math.min(512, Math.max(64, Math.ceil(letterPad * 2)));
+      const boxH = Math.min(512, Math.max(64, Math.ceil(letterPad * 2)));
+      const boxX = Math.round(item.state.x - boxW / 2);
+      const boxY = Math.round(item.state.y - boxH / 2);
+
+      const oCtx = this.letterCtx;
+      oCtx.clearRect(0, 0, boxW, boxH);
       oCtx.save();
       oCtx.font = metrics.font;
       oCtx.letterSpacing = metrics.spacing;
       oCtx.textBaseline = 'middle';
-      oCtx.translate(item.state.x, item.state.y);
+      oCtx.translate(boxW / 2, boxH / 2);
       oCtx.rotate(item.state.rot);
       oCtx.scale(item.state.scaleX, item.state.scaleY);
       oCtx.fillStyle = '#fff';
       oCtx.fillText(item.letter.char, -item.letter.width / 2, 0);
       oCtx.restore();
 
+      // Mask with caustics texture slice corresponding to the letter's screen location
       oCtx.globalCompositeOperation = 'source-in';
-      oCtx.drawImage(webgl.canvas, 0, 0, this.offscreen.width, this.offscreen.height);
+      const sx = Math.max(0, boxX * glScaleX);
+      const sy = Math.max(0, boxY * glScaleY);
+      const sw = Math.min(webgl.canvas.width - sx, boxW * glScaleX);
+      const sh = Math.min(webgl.canvas.height - sy, boxH * glScaleY);
+      if (sw > 0 && sh > 0) {
+        oCtx.drawImage(webgl.canvas, sx, sy, sw, sh, 0, 0, boxW, boxH);
+      }
       oCtx.globalCompositeOperation = 'source-over';
 
-      // Final draw back to main canvas
-      ctx.drawImage(this.offscreen, 0, 0);
+      // Composite back to main canvas
+      ctx.drawImage(this.letterCanvas, 0, 0, boxW, boxH, boxX, boxY, boxW, boxH);
     });
 
     // Render Newton's Cradle overhead suspension wires and collision sparks
@@ -1002,8 +1126,8 @@ const TitleEngine = {
 
       this.particles = this.particles.filter(p => p.life > 0);
 
+      ctx.save();
       this.particles.forEach(p => {
-        ctx.save();
         ctx.globalAlpha = p.life * p.alpha;
         ctx.beginPath();
         ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
@@ -1013,8 +1137,8 @@ const TitleEngine = {
           ctx.fillStyle = p.color + p.life + ')';
         }
         ctx.fill();
-        ctx.restore();
       });
+      ctx.restore();
     }
     
     requestAnimationFrame((t) => this.render(t));
@@ -1560,6 +1684,7 @@ const TitleEngine = {
   bindEvents() {
     window.addEventListener('click', (e) => this.handleClick(e));
     window.addEventListener('resize', () => this.handleResize());
+    window.addEventListener('scroll', () => this.updateLayoutMetrics(), { passive: true });
     window.addEventListener('keydown', (e) => this.handleKeyDown(e));
     window.addEventListener('pointerdown', (e) => NewtonsCradle.handlePointerDown(e, this));
     window.addEventListener('pointermove', (e) => NewtonsCradle.handlePointerMove(e, this));
@@ -1571,6 +1696,7 @@ const TitleEngine = {
    * 'J' / 'j' — triggers 'J' jump and spawns/reveals Mr Finance.
    * 'E' / 'e' — toggles the Jolly 'o' between 'o' and 'e' (squish morph).
    * 'N' / 'n' — toggles Newton's Cradle physics mode.
+   * 'Y' / 'y' — swings 'y' and changes the title colour hue.
    */
   handleKeyDown(e) {
     if (e.repeat) return; // Ignore key-repeat events
@@ -1602,6 +1728,10 @@ const TitleEngine = {
     } else if (e.key === '7') {
       console.log("⌨️ Key '7' pressed (Cycling collision sound)");
       NewtonsCradle.cycleCollisionSound(this);
+    } else if (e.key === 'y' || e.key === 'Y') {
+      console.log("⌨️ Key 'y' pressed (Colour hue change)");
+      const yLetter = this.interactiveLetters.find(l => l.char === 'y');
+      this.handleYInteraction(yLetter);
     }
   },
 
@@ -1637,7 +1767,7 @@ const TitleEngine = {
       const mx = e.clientX * dpr, my = e.clientY * dpr;
       const hit = this.getLetterAtPoint(mx, my);
       if (hit) {
-        const fontSize = parseFloat(this.metrics.font.split(' ')[1]) || 80;
+        const fontSize = this.metrics.fontSize || 80;
         NewtonsCradle.trigger(this, hit, fontSize);
       }
       return;
@@ -1645,37 +1775,32 @@ const TitleEngine = {
 
     const dpr = this.metrics.dpr;
     const mx = e.clientX * dpr, my = e.clientY * dpr;
-    const seoTitle = document.getElementById('seo-title');
-    if (!seoTitle) return;
-    const rect = seoTitle.getBoundingClientRect();
-    const fontSize = parseFloat(this.metrics.font.split(' ')[1]) || 0;
-    const y = (rect.top + rect.height / 2) * dpr + (fontSize * 0.05);
-    const startX = (rect.left + rect.width / 2) * dpr - (this.metrics.totalWidth / 2);
+    const { fontSize, y, startX, floor } = this.metrics;
+    if (y === undefined) return;
+
+    const point = { x: mx, y: my };
+    const candidates = [];
 
     // Special detection for clicking the 'o' home locations during swap animation
     if (this.oSwapping) {
       const o1 = this.interactiveLetters[1];
       const o2 = this.interactiveLetters[13];
-      let clickedLetter = null;
       [o1, o2].forEach(oLetter => {
-        if (!oLetter || !this.cachedHulls[oLetter.char]) return;
-        // Calculate home state
+        if (!oLetter) return;
         const homeState = {
           x: startX + oLetter.relX + oLetter.width / 2,
           y: y,
           rot: 0,
           scaleX: 1,
-          scaleY: 1
+          scaleY: 1,
+          z: 0
         };
-        const homeHull = Physics.getTransformedHull(this.cachedHulls[oLetter.char], homeState.x, homeState.y, homeState.scaleX, homeState.scaleY, homeState.rot, -oLetter.width / 2, 0);
-        if (Physics.isPointInPolygon({ x: mx, y: my }, homeHull)) {
-          clickedLetter = oLetter;
+        const candidate = this.evaluateLetterCandidate(oLetter, point, homeState);
+        if (candidate) {
+          candidate.isOSwapHome = true;
+          candidates.push(candidate);
         }
       });
-      if (clickedLetter) {
-        this.triggerOSwapSpeedUp(clickedLetter);
-        return;
-      }
     }
 
     // 'll' combined hitbox
@@ -1684,36 +1809,58 @@ const TitleEngine = {
       const isPausedOrTransitioning = this.isSpacePaused || this.playTransition > 0.01;
       if (isPausedOrTransitioning) {
         // Play triangle hitbox (matches its current animated position, e.g. when bouncing)
-        const s1 = this.updateLetterState(l1, 0, y, startX, (window.innerHeight - 50) * dpr);
-        const s2 = this.updateLetterState(l2, 0, y, startX, (window.innerHeight - 50) * dpr);
-        const physCentreX = (s1.x + s2.x) / 2;
-        const physCentreY = (s1.y + s2.y) / 2;
-        const cx = physCentreX - 2 * dpr;
-        const cy = physCentreY;
-        const radius = fontSize * 0.5;
-        const dx = mx - cx;
-        const dy = my - cy;
-        if (dx * dx + dy * dy <= radius * radius) {
-          this.triggerInteraction(l1, y, fontSize); return;
+        const s1 = this.updateLetterState(l1, 0, y, startX, floor);
+        const s2 = this.updateLetterState(l2, 0, y, startX, floor);
+        const cx = (s1.x + s2.x) / 2 - 2 * dpr;
+        const cy = (s1.y + s2.y) / 2;
+        const physRot = (s1.rot + s2.rot) / 2;
+        const easeOut = 1 - Math.pow(1 - this.playTransition, 3);
+        const scale = Math.max(0.7, 0.4 + easeOut * 0.6);
+        const size = fontSize * 0.4 * scale;
+        const baseTri = [
+          { x: -0.5 * size, y: -0.6 * size },
+          { x: 0.6 * size, y: 0 },
+          { x: -0.5 * size, y: 0.6 * size }
+        ];
+        const tightTri = Physics.getTransformedHull(baseTri, cx, cy, 1, 1, physRot, 0, 0);
+        const tightDist = Physics.getSignedDistanceToPolygon(point, tightTri);
+        const pad = Math.max(4 * dpr, fontSize * 0.06);
+        if (tightDist >= -pad) {
+          candidates.push({ letter: l1, z: (s1.z + s2.z) / 2, tightDist });
         }
-      } else if (l1.anim.mode === 'idle' && l2.anim.mode === 'idle') {
-        // Normal 'll' combined hitbox at home position when idle
-        const left = startX + l1.relX;
-        const right = startX + l2.relX + l2.width;
-        const vPadding = 20 * dpr;
-        if (mx >= left && mx <= right && my >= y - fontSize * 0.6 - vPadding && my <= y + fontSize * 0.6 + vPadding) {
-          this.triggerInteraction(l1, y, fontSize); return;
+      } else if (l1.anim.mode === 'idle' && l2.anim.mode === 'idle' && this.cachedHulls['l']) {
+        // Combined 'll' glyph hull at home position when idle (covers both 'l's and the narrow gap between them)
+        const s1 = this.updateLetterState(l1, 0, y, startX, floor);
+        const s2 = this.updateLetterState(l2, 0, y, startX, floor);
+        const h1 = Physics.getTransformedHull(this.cachedHulls['l'], s1.x, s1.y, s1.scaleX, s1.scaleY, s1.rot, -l1.width / 2, 0);
+        const h2 = Physics.getTransformedHull(this.cachedHulls['l'], s2.x, s2.y, s2.scaleX, s2.scaleY, s2.rot, -l2.width / 2, 0);
+        const hitHull = Physics.getConvexHull([...h1, ...h2]);
+        if (Physics.isPointInPolygon(point, hitHull)) {
+          const tightGlyph = this.getTightHull('l');
+          const t1 = Physics.getTransformedHull(tightGlyph, s1.x, s1.y, s1.scaleX, s1.scaleY, s1.rot, -l1.width / 2, 0);
+          const t2 = Physics.getTransformedHull(tightGlyph, s2.x, s2.y, s2.scaleX, s2.scaleY, s2.rot, -l2.width / 2, 0);
+          const tightHull = Physics.getConvexHull([...t1, ...t2]);
+          const tightDist = Physics.getSignedDistanceToPolygon(point, tightHull);
+          candidates.push({ letter: l1, z: 0, tightDist });
         }
       }
     }
 
     this.interactiveLetters.forEach(letter => {
       if (letter.char === 'l' && (letter.index === 2 || letter.index === 3)) return;
-      if (!this.cachedHulls[letter.char]) return;
-      const state = this.updateLetterState(letter, 0, y, startX, (window.innerHeight - 50) * dpr);
-      const hull = Physics.getTransformedHull(this.cachedHulls[letter.char], state.x, state.y, state.scaleX, state.scaleY, state.rot, -letter.width / 2, 0);
-      if (Physics.isPointInPolygon({ x: mx, y: my }, hull)) this.triggerInteraction(letter, y, fontSize);
+      const state = this.updateLetterState(letter, 0, y, startX, floor);
+      const candidate = this.evaluateLetterCandidate(letter, point, state);
+      if (candidate) candidates.push(candidate);
     });
+
+    const best = this.pickBestCandidate(candidates);
+    if (best) {
+      if (best.isOSwapHome) {
+        this.triggerOSwapSpeedUp(best.letter);
+      } else {
+        this.triggerInteraction(best.letter, y, fontSize);
+      }
+    }
   },
 
   triggerInteraction(letter, yBase, fontSize) {
@@ -1878,15 +2025,71 @@ const TitleEngine = {
     }
   },
 
-  handleYInteraction(letter) {
-    letter.anim.mode = 'swing'; letter.anim.start = performance.now();
-    this.yClickCount++;
-    if (this.yClickCount % 6 === 0) { this.currentHue = 0; this.lastHue = 0; }
-    else {
-      let nextHue; let attempts = 0;
-      do { nextHue = 0.5 + Math.random() * (Math.PI * 2 - 0.5); attempts++; } while (attempts < 10 && Math.abs(nextHue - (this.lastHue || 0)) < 1.1);
-      this.currentHue = nextHue; this.lastHue = nextHue;
+  /**
+   * Initialises the pregenerated hue roster.
+   */
+  initialiseHueRoster() {
+    this.hueRoster = this.generateHueRoster();
+    this.hueRosterIndex = 0;
+  },
+
+  /**
+   * Generates a pregenerated randomised roster of hues.
+   * Each cycle consists of 5 distinct non-blue colours followed by classic blue (0).
+   * Cyan appears equally randomly across the cycle, but is strictly excluded from
+   * the 5th position (immediately prior to the snap back to classic blue).
+   */
+  generateHueRoster() {
+    const roster = [];
+    const cycleCount = 4; // Pregenerate 4 cycles (24 steps) at a time
+
+    for (let c = 0; c < cycleCount; c++) {
+      // 4 distinct vibrant non-cyan colour families with subtle natural variation
+      const nonCyanColours = [
+        1.35 + (Math.random() - 0.5) * 0.3, // Purple / Magenta
+        2.35 + (Math.random() - 0.5) * 0.3, // Red / Coral
+        3.35 + (Math.random() - 0.5) * 0.3, // Gold / Amber
+        4.35 + (Math.random() - 0.5) * 0.3  // Emerald / Green
+      ];
+      // Cyan / Aqua colour family
+      const cyanColour = 5.35 + (Math.random() - 0.5) * 0.25;
+
+      // Fisher-Yates shuffle the 4 non-cyan colours
+      for (let i = nonCyanColours.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const temp = nonCyanColours[i];
+        nonCyanColours[i] = nonCyanColours[j];
+        nonCyanColours[j] = temp;
+      }
+
+      // Pick a random position for cyan among the first 4 slots (indices 0, 1, 2, or 3).
+      // This guarantees cyan has an equal 25% chance of appearing in each of the first 4 slots,
+      // and 0% chance of being in slot 5 (index 4) right before resetting to classic blue.
+      const cyanIndex = Math.floor(Math.random() * 4);
+      const cycle = [...nonCyanColours];
+      cycle.splice(cyanIndex, 0, cyanColour);
+
+      // Append the 5 varied colours followed by classic blue (0)
+      roster.push(...cycle, 0);
     }
+
+    return roster;
+  },
+
+  handleYInteraction(letter) {
+    if (letter && letter.anim) {
+      letter.anim.mode = 'swing';
+      letter.anim.start = performance.now();
+    }
+    this.yClickCount++;
+
+    if (!this.hueRoster || this.hueRoster.length === 0 || this.hueRosterIndex >= this.hueRoster.length) {
+      this.initialiseHueRoster();
+    }
+
+    const nextHue = this.hueRoster[this.hueRosterIndex++];
+    this.currentHue = nextHue;
+    this.lastHue = nextHue;
   },
 
   handleWInteraction(letter, yCanvas, fontSize) {

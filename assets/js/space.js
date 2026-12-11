@@ -25,7 +25,8 @@
   function resize() {
     W = cv.width = window.innerWidth;
     H = cv.height = window.innerHeight;
-    initStars(300); // Reduced star count for better perf
+    const isMobile = window.innerWidth < 768 || (navigator.maxTouchPoints > 0 && window.innerWidth < 1024);
+    initStars(isMobile ? 120 : 250); // Optimised star count for smooth rendering across devices
     buildNebulaCache(); // Bake static nebulae and Milky Way onto offscreen canvas
   }
 
