@@ -512,7 +512,6 @@ const TitleEngine = {
     this.canvas = document.getElementById('voronoi-canvas');
     if (!this.canvas) return;
     this.ctx = this.canvas.getContext('2d');
-    this.wrapperEl = document.querySelector('.hero-title-wrapper');
     
     if (this.canvas.parentElement !== document.body) {
       document.body.appendChild(this.canvas);
@@ -561,7 +560,7 @@ const TitleEngine = {
       if (document.fonts.load) {
         document.fonts.load('900 1em Outfit', 'Jolly Space Cow').then((fonts) => {
           if (fonts && fonts.length > 0) {
-            onFontReady();
+            onFontReady(true);
           }
         }).catch(() => {});
       }
@@ -583,11 +582,11 @@ const TitleEngine = {
         if (document.fonts.check && document.fonts.check('900 1em Outfit', 'Jolly Space Cow')) {
           clearInterval(fontCheckTimer);
           onFontReady();
-        } else if (checkCount >= 60) {
+        } else if (checkCount >= 20) {
           clearInterval(fontCheckTimer);
           onFontReady(true);
         }
-      }, 100);
+      }, 50);
     }
 
     // 5. Window load event guarantees all linked stylesheets are fully fetched
@@ -895,6 +894,31 @@ const TitleEngine = {
     return best ? best.letter : null;
   },
 
+  /**
+   * Evaluates CSS `ease` timing function: cubic-bezier(0.25, 0.1, 0.25, 1.0).
+   */
+  evalCssEase(t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    // Solve B_x(u) = t using Newton-Raphson for (x1=0.25, x2=0.25)
+    const cx = 0.75;
+    const bx = -0.75;
+    const ax = 1.0;
+    let u = t;
+    for (let i = 0; i < 6; i++) {
+      const err = ((ax * u + bx) * u + cx) * u - t;
+      if (Math.abs(err) < 1e-5) break;
+      const deriv = (3 * ax * u + 2 * bx) * u + cx;
+      if (Math.abs(deriv) < 1e-6) break;
+      u = Math.max(0, Math.min(1, u - err / deriv));
+    }
+    // Evaluate B_y(u) for (y1=0.1, y2=1.0)
+    const cy = 0.3;
+    const by = 2.4;
+    const ay = -1.7;
+    return ((ay * u + by) * u + cy) * u;
+  },
+
   render(time) {
     const { ctx, metrics, webgl } = this;
     const dpr = metrics.dpr;
@@ -906,23 +930,54 @@ const TitleEngine = {
       return;
     }
 
-    // Refresh layout metrics from #seo-title so the canvas tracks the wrapper's
-    // CSS fadeUp glide-in and any TrollScroll transforms in real time.
+    // Start the synchronised hero entrance on the first ready animation frame
+    // so CSS elements (.hero-kicker, .hero-sub, .hero-links) and the canvas
+    // share the exact same t = 0 clock across all browsers (including Firefox).
+    if (this.entranceStart === undefined) {
+      this.entranceStart = time;
+      document.body.classList.add('hero-ready');
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        this.entranceComplete = true;
+        this._lastCanvasOpacity = '1';
+        this.canvas.style.opacity = '1';
+      }
+    }
+
+    let entranceOffsetY = 0;
+    if (!this.entranceComplete) {
+      const elapsedSec = (time - this.entranceStart) / 1000;
+      const delay = 0.3;
+      const duration = 0.7;
+      if (elapsedSec < delay) {
+        if (this._lastCanvasOpacity !== '0') {
+          this._lastCanvasOpacity = '0';
+          this.canvas.style.opacity = '0';
+        }
+        requestAnimationFrame((t) => this.render(t));
+        return;
+      } else if (elapsedSec < delay + duration) {
+        const rawT = (elapsedSec - delay) / duration;
+        const eased = this.evalCssEase(rawT);
+        const opacityStr = eased.toFixed(4);
+        if (this._lastCanvasOpacity !== opacityStr) {
+          this._lastCanvasOpacity = opacityStr;
+          this.canvas.style.opacity = opacityStr;
+        }
+        entranceOffsetY = (1 - eased) * 18 * dpr;
+      } else {
+        this.entranceComplete = true;
+        if (this._lastCanvasOpacity !== '1') {
+          this._lastCanvasOpacity = '1';
+          this.canvas.style.opacity = '1';
+        }
+      }
+    }
+
+    // Refresh layout metrics from #seo-title so the canvas tracks layout and
+    // any TrollScroll transforms accurately.
     this.updateLayoutMetrics();
     const rect = metrics.rect;
     if (!rect) {
-      requestAnimationFrame((t) => this.render(t));
-      return;
-    }
-
-    // Sync canvas opacity with .hero-title-wrapper's CSS entrance animation
-    const wrapper = this.wrapperEl || (this.wrapperEl = document.querySelector('.hero-title-wrapper'));
-    const targetOpacity = wrapper ? window.getComputedStyle(wrapper).opacity : '1';
-    if (this._lastCanvasOpacity !== targetOpacity) {
-      this._lastCanvasOpacity = targetOpacity;
-      this.canvas.style.opacity = targetOpacity;
-    }
-    if (parseFloat(targetOpacity) <= 0) {
       requestAnimationFrame((t) => this.render(t));
       return;
     }
@@ -972,7 +1027,7 @@ const TitleEngine = {
     ctx.fillStyle = '#fff';
 
     const fontSize = metrics.fontSize || 0;
-    const y = metrics.y;
+    const y = metrics.y + entranceOffsetY;
     const startX = metrics.startX;
     const floor = metrics.floor;
 
@@ -1782,9 +1837,9 @@ const TitleEngine = {
     const candidates = [];
 
     // Special detection for clicking the 'o' home locations during swap animation
-    if (this.oSwapping) {
-      const o1 = this.interactiveLetters[1];
-      const o2 = this.interactiveLetters[13];
+    let matchedOSwapHome = false;
+    if (this.oSwapping && this.oSwapState) {
+      const { o1, o2 } = this.oSwapState;
       [o1, o2].forEach(oLetter => {
         if (!oLetter) return;
         const homeState = {
@@ -1799,6 +1854,7 @@ const TitleEngine = {
         if (candidate) {
           candidate.isOSwapHome = true;
           candidates.push(candidate);
+          matchedOSwapHome = true;
         }
       });
     }
@@ -1848,6 +1904,7 @@ const TitleEngine = {
 
     this.interactiveLetters.forEach(letter => {
       if (letter.char === 'l' && (letter.index === 2 || letter.index === 3)) return;
+      if (matchedOSwapHome && this.oSwapState && (letter === this.oSwapState.o1 || letter === this.oSwapState.o2)) return;
       const state = this.updateLetterState(letter, 0, y, startX, floor);
       const candidate = this.evaluateLetterCandidate(letter, point, state);
       if (candidate) candidates.push(candidate);
@@ -1855,8 +1912,15 @@ const TitleEngine = {
 
     const best = this.pickBestCandidate(candidates);
     if (best) {
-      if (best.isOSwapHome) {
-        this.triggerOSwapSpeedUp(best.letter);
+      if (this.oSwapping && this.oSwapState && (best.isOSwapHome || best.letter === this.oSwapState.o1 || best.letter === this.oSwapState.o2)) {
+        const { o1, o2 } = this.oSwapState;
+        const leftHome = (o1.relX <= o2.relX) ? o1 : o2;
+        const rightHome = (o1.relX <= o2.relX) ? o2 : o1;
+        const leftCentreX = startX + leftHome.relX + leftHome.width / 2;
+        const rightCentreX = startX + rightHome.relX + rightHome.width / 2;
+        const midX = (leftCentreX + rightCentreX) / 2;
+        const targetO = (point.x < midX) ? leftHome : rightHome;
+        this.triggerOSwapSpeedUp(targetO);
       } else {
         this.triggerInteraction(best.letter, y, fontSize);
       }
